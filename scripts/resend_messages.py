@@ -22,7 +22,7 @@ NOTE = (
 AUTOMATIC = (
     "<task-notification", "<system-reminder", "[SYSTEM NOTIFICATION", "<command-", "<local-command", "/compact",
     "This session is being continued", "Continue your ready items", "Time to reorder the human's threads",
-    "These items you gave the human", "amh sent the text you ended", "amh quota:",
+    "These items you gave the human", "The human's items changed", "Handle these agent problems", "amh sent the text you ended", "amh quota:",
 )  # fmt: skip
 FROM_AGENTS = re.compile(
     r"<agent_message|All dependencies resolved|The date these items waited|Configured email route|Your task's block"
@@ -47,7 +47,7 @@ def save(db: str, since: str, out: str) -> None:
         if item.get("role") != "user" or not body or inner.startswith(AUTOMATIC) or (session, body) in seen:
             continue
         seen.add((session, body))
-        agent = bool(FROM_AGENTS.match(inner)) or "(Sent to you through amh; act on it.)" in body
+        agent = bool(FROM_AGENTS.match(inner))  # whatever is not recognized counts as a person's
         found.append({"from": "agent" if agent else "person", "session": session, "at": at, "text": text, "sent": False})
     found.sort(key=lambda entry: entry["from"] == "agent")
     write(out, found)
