@@ -3,7 +3,7 @@
 
 🧑 "We'll maintain our fork because. It's really important for our performance."
 
-- base: upstream tag `v0.21.0`; branch `ours` holds upstream plus our commits
+- base: upstream tag `v0.26.0`; branch `ours-0.26` holds upstream plus our commits
 - goal: low memory and CPU per session, for tens of sessions per machine
 
 ## changes
@@ -14,9 +14,12 @@
   - `_NATIVE_SESSION_MODULES` lists what native Claude and Codex sessions import
   - `_warm_session_code` builds the FastAPI apps and a TLS context once, to fill caches before the fork
   - private memory on a test server: runner 87 -> 43 MB, harness child 26-66 -> 17-20 MB
-- lazy exports, `omnigent/tools/builtins/__init__.py`
-  - every `serve-mcp` process imports this package only for `os_env`
-  - private memory: 47 -> 34 MB per process
+- Rust tool server, `rust/omnigent-mcp`
+  - `serve-mcp` replaces itself with it at start, keeping pid and stdio, so no harness config changes
+  - private memory: 34 -> 1 MB per process
+  - relays tool calls to the runner
+  - without the binary, or on Windows, with `OMNIGENT_BRIDGE_BIND_HOST` or with startup tracing, Python serves as upstream does
+  - build: `scripts/build_rust_mcp.sh`; parity test: `tests/harnesses/claude_native/test_rust_mcp_server.py`
 
 ## measuring
 

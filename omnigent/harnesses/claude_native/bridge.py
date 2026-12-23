@@ -103,6 +103,7 @@ from omnigent.models.claude_model_vocabulary import MODEL_VOCABULARY_ENV_VARS
 from omnigent.models.model_metadata import concrete_reported_model
 from omnigent.native.failure_telemetry import FailureContext
 from omnigent.native.mcp_startup_trace import trace as _startup_trace
+from omnigent.process_logging import harness_stderr_capture_enabled
 from omnigent.native.unprompted_tools import UNPROMPTED_MEMORY_TOOLS, UNPROMPTED_OMNIGENT_TOOLS
 from omnigent.runtime.tool_call_deadline import ToolCallDeadline, bind_tool_call_deadline
 from omnigent.util.json_types import JsonObject as _JsonObject
@@ -346,6 +347,8 @@ _MCP_CALL_CANCEL_EVENT: ContextVar[threading.Event | None] = ContextVar(
 _TOOL_RELAY_POST_TIMEOUT_S = _TOOL_CALL_TIMEOUT_S + 30.0
 # Backstop per-request threads above any expected client tool-call fan-out.
 _MAX_CONCURRENT_MCP_REQUESTS = 64
+# Built from ``rust/omnigent-mcp`` by ``scripts/build_rust_mcp.sh``.
+_RUST_MCP_BINARY = Path(__file__).resolve().parents[2] / "_bin" / "omnigent-mcp"
 # Web-UI → Claude input now flows through tmux send-keys, not
 # Claude's experimental Channels MCP capability. The runner writes
 # ``tmux.json`` after the Claude terminal launches; the harness
@@ -9109,6 +9112,39 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _exec_rust_mcp(bridge_dir: Path) -> None:
+    """
+    Replace this process with the small Rust MCP server, when it is installed.
+
+    It keeps this pid and stdio, and holds ~1MB instead of ~20MB for the whole
+    session.
+
+    :param bridge_dir: Bridge directory path.
+    :returns: Only when this process must serve instead: no usable binary, a
+        platform or sandbox posture that needs the TCP control server, or
+        startup tracing, which only the Python server does.
+    """
+    if (
+        IS_WINDOWS
+        or os.environ.get(BRIDGE_BIND_HOST_ENV_VAR, "").strip()
+        or harness_stderr_capture_enabled()
+        or not os.access(_RUST_MCP_BINARY, os.X_OK)
+    ):
+        return
+    _ensure_secure_dir(bridge_dir)
+    command = [
+        str(_RUST_MCP_BINARY),
+        str(bridge_dir),
+        str(_prepare_control_socket_path()),
+        str(_TOOL_RELAY_POST_TIMEOUT_S),
+    ]
+    try:
+        os.execv(_RUST_MCP_BINARY, command)
+    except OSError as exc:
+        # E.g. a binary built for another platform.
+        print(f"cannot run {_RUST_MCP_BINARY}, using Python: {exc}", file=sys.stderr)
+
+
 def _serve_mcp(bridge_dir: Path) -> None:
     """
     Run the MCP stdio server and the local control HTTP endpoint.
@@ -9125,6 +9161,7 @@ def _serve_mcp(bridge_dir: Path) -> None:
         raise SystemExit("bridge config missing token")
     _startup_trace.record("configuration_read")
 
+    _exec_rust_mcp(bridge_dir)
     notification_queue: queue.Queue[_JsonObject | None] = queue.Queue()
     stdout_lock = threading.Lock()
     httpd = _start_http_ingress(bridge_dir, token, notification_queue)
@@ -9188,11 +9225,9 @@ def _start_http_ingress(
     return httpd
 
 
-def _start_unix_control_server(
-    handler_cls: type[BaseHTTPRequestHandler],
-) -> tuple[socketserver.BaseServer, Path]:
+def _prepare_control_socket_path() -> Path:
     """
-    Bind the control server to a Unix domain socket and return it with the path.
+    Return this process's control socket path, in a validated, reaped root.
 
     The socket lives directly under the harness socket root — short by
     design, since ``sun_path`` caps at 104 bytes on macOS — as
@@ -9202,8 +9237,7 @@ def _start_unix_control_server(
     Sockets left behind by ``serve-mcp`` processes that died without cleanup
     (a killed pane) are reaped first, by owner pid.
 
-    :param handler_cls: Request handler class.
-    :returns: The bound, listening server and its socket path (mode 0600).
+    :returns: The path to bind; nothing exists there yet.
     """
     from omnigent.inner._proc import process_alive
     from omnigent.runtime.harnesses.paths import resolve_harness_tmp_parent
@@ -9221,7 +9255,19 @@ def _start_unix_control_server(
         if owner == os.getpid() or not process_alive(owner):
             with contextlib.suppress(OSError):
                 stale.unlink()
-    socket_path = root / f"{_MCP_SOCKET_PREFIX}{os.getpid()}{_MCP_SOCKET_SUFFIX}"
+    return root / f"{_MCP_SOCKET_PREFIX}{os.getpid()}{_MCP_SOCKET_SUFFIX}"
+
+
+def _start_unix_control_server(
+    handler_cls: type[BaseHTTPRequestHandler],
+) -> tuple[socketserver.BaseServer, Path]:
+    """
+    Bind the control server to a Unix domain socket and return it with the path.
+
+    :param handler_cls: Request handler class.
+    :returns: The bound, listening server and its socket path (mode 0600).
+    """
+    socket_path = _prepare_control_socket_path()
 
     class _UnixControlServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         """Threaded HTTP server on a Unix socket; removes the socket file on close."""
