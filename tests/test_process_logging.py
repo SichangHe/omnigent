@@ -1498,3 +1498,32 @@ def test_redaction_prefix_hits_follow_the_final_output(
     redacted, found = redact_log_text_with_hits(text, hit_prefix_chars=limit)
     assert redacted == redact_log_text(text)
     assert found == rules
+
+
+def test_shared_log_rotates_and_every_handler_follows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Handlers that share a file all go on in the new one, and its size stays capped."""
+    monkeypatch.setattr(process_logging, "MAX_PROCESS_LOG_BYTES", 500)
+    path = tmp_path / "server.log"
+    handlers = [process_logging.SharedRotatingFileHandler(path) for _ in range(3)]
+
+    def write(worker: int) -> None:
+        for n in range(50):
+            text = f"{worker}-{n}"
+            handlers[worker].emit(logging.LogRecord("x", logging.INFO, "", 0, text, None, None))
+
+    threads = [threading.Thread(target=write, args=(worker,)) for worker in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    for handler in handlers:
+        handler.close()
+
+    old = path.with_name("server.log.1")
+    lines = (old.read_text() + path.read_text()).split()
+    assert {"0-49", "1-49", "2-49"} & set(lines)
+    assert len(lines) == len(set(lines))
+    assert path.stat().st_size < 600 and old.stat().st_size < 600
+    assert path.stat().st_mode & 0o777 == 0o600

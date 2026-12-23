@@ -15,6 +15,7 @@ from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from logging.handlers import WatchedFileHandler
 from pathlib import Path
 from typing import BinaryIO, TextIO, TypedDict, cast
 
@@ -82,8 +83,37 @@ class _ProcessLogStreamHandler(logging.StreamHandler[TextIO]):
     _omnigent_process_log_stderr: bool
 
 
-class _ProcessLogFileHandler(logging.FileHandler):
+class SharedRotatingFileHandler(WatchedFileHandler):
+    """
+    Move the file to ``<name>.1`` at :data:`MAX_PROCESS_LOG_BYTES` and start anew.
+
+    Unlike ``RotatingFileHandler``, several handlers may write the same file, as
+    the server's do: each follows when another has moved it.
+    """
+
+    _rotate_lock = threading.Lock()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        with contextlib.suppress(OSError):  # keep logging to the current file
+            if IS_POSIX and os.path.getsize(self.baseFilename) >= MAX_PROCESS_LOG_BYTES:
+                with self._rotate_lock:
+                    if os.path.getsize(self.baseFilename) >= MAX_PROCESS_LOG_BYTES:
+                        os.replace(self.baseFilename, f"{self.baseFilename}.1")
+        super().emit(record)
+
+    def _open(self) -> TextIO:
+        def private(path: str, flags: int) -> int:
+            return os.open(path, flags, 0o600)
+
+        return open(self.baseFilename, self.mode, encoding=self.encoding, opener=private)
+
+
+class _ProcessLogFileHandler(SharedRotatingFileHandler):
     _omnigent_process_log_path: str
+
+
+#: One process keeps at most twice this much log.
+MAX_PROCESS_LOG_BYTES = 100 * 1024 * 1024
 
 
 DEFAULT_LOG_SOURCE_WIDTH = 32

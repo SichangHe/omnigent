@@ -604,13 +604,13 @@ def _server_uvicorn_log_config(
         else:
             mirror = log_to_stderr
         handlers["server_file"] = {
-            "class": "logging.FileHandler",
+            "class": "omnigent.process_logging.SharedRotatingFileHandler",
             "formatter": "default_file",
             "filename": str(log_path),
             "encoding": "utf-8",
         }
         handlers["server_access_file"] = {
-            "class": "logging.FileHandler",
+            "class": "omnigent.process_logging.SharedRotatingFileHandler",
             "formatter": "access_file",
             "filename": str(log_path),
             "encoding": "utf-8",
