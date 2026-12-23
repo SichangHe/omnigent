@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import importlib
 import importlib.util
 import json
 import os
@@ -91,6 +92,63 @@ _ZYGOTE_TEST_CHILD_SLEEP_ENV_VAR = "OMNIGENT_RUNNER_ZYGOTE_TEST_CHILD_SLEEP"
 
 # Upper bound on draining a forked child's debug-log sink before os._exit.
 _CHILD_TELEMETRY_FLUSH_TIMEOUT_S = 2.0
+
+
+# Modules native Claude and Codex sessions otherwise import after the fork, each
+# into private pages.
+_NATIVE_SESSION_MODULES = (
+    "anyio._backends._asyncio",
+    "claude_agent_sdk",
+    "fastapi.telemetry._runtime",
+    "omnigent.entities.environment_filesystem",
+    "omnigent.harness_accounts",
+    "omnigent.harnesses.claude_native.forwarder",
+    "omnigent.harnesses.claude_native.hook",
+    "omnigent.harnesses.claude_native.lifecycle",
+    "omnigent.harnesses.claude_native.main",
+    "omnigent.harnesses.claude_native.program_status",
+    "omnigent.harnesses.codex_native.forwarder",
+    "omnigent.harnesses.codex_native.main",
+    "omnigent.host.databricks_credential",
+    "omnigent.host.local_server",
+    "omnigent.inner.bundle_skills",
+    "omnigent.inner.claude_native_harness",
+    "omnigent.inner.codex_native_harness",
+    "omnigent.inner.loader",
+    "omnigent.inner.os_env_serialization",
+    "omnigent.mcp_selection",
+    "omnigent.models.model_catalog_store",
+    "omnigent.native.native_cost_popup",
+    "omnigent.native.native_policy_hook",
+    "omnigent.native.tool_observer_hook",
+    "omnigent.runner.direct_attach",
+    "omnigent.runner.logging_context",
+    "omnigent.runner.policy",
+    "omnigent.runner.session_requests",
+    "omnigent.runner.turn_routing",
+    "omnigent.runtime.filesystem_registry",
+    "omnigent.runtime.skill_metrics",
+    "omnigent.runtime.workflow",
+    "omnigent.server.routing_backend",
+    "omnigent.server.smart_routing",
+    "omnigent.session_host",
+    "omnigent.spec.omnigent",
+    "omnigent.telemetry.installation_id",
+    "omnigent.telemetry.request_headers",
+    "omnigent.terminals.pane_reaper",
+    "omnigent.terminals.program_status",
+    "omnigent.tools.builtins.policy",
+    "omnigent.util.proxy_bearer",
+    "openai.resources",
+    "pydantic.v1",
+    "tiktoken_ext.openai_public",
+    "uvicorn.lifespan.on",
+    "uvicorn.loops.auto",
+    "uvicorn.protocols.http.auto",
+    "uvicorn.protocols.websockets.auto",
+    "uvloop",
+    "websockets.asyncio.client",
+)
 
 
 @dataclass(frozen=True)
@@ -203,6 +261,25 @@ def _import_runner_graph() -> None:
         sdk,
     )
     from omnigent.runtime.harnesses import _runner as _harness_runner  # noqa: F401
+
+    for name in _NATIVE_SESSION_MODULES:
+        importlib.import_module(name)
+
+
+def _warm_session_code() -> None:
+    """Run each child's boot work once so its caches land in shared pages.
+
+    Building the FastAPI apps and a TLS context fills pydantic, typing,
+    OpenSSL and bytecode caches that every child would otherwise fill privately.
+    """
+    import httpx
+
+    from omnigent.inner import claude_native_harness, codex_native_harness
+    from omnigent.runner.app import create_runner_app
+
+    create_runner_app(server_client=httpx.AsyncClient())
+    claude_native_harness.create_app()
+    codex_native_harness.create_app()
 
 
 def _import_deferred_graph() -> None:
@@ -861,6 +938,7 @@ def main() -> None:
         sources=_package_source_stamps(),
     )
     _import_runner_graph()
+    _warm_session_code()
     # The import graph is now static; move it out of GC's tracked set so cyclic
     # collections stay cheap and don't dirty shared pages in forked children.
     gc.freeze()

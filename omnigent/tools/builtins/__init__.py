@@ -20,58 +20,61 @@ Public API:
 
 from __future__ import annotations
 
+import importlib
 from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, TypeAlias
 
-from omnigent.spec.types import SkillSpec
-from omnigent.tools.base import Tool
-from omnigent.tools.builtins.advise_models import SysAdviseModelsTool
-from omnigent.tools.builtins.agents import (
-    SysAgentDownloadTool,
-    SysAgentGetTool,
-    SysAgentListTool,
-)
-from omnigent.tools.builtins.async_inbox import (
-    SysCallAsyncTool,
-    SysCancelAsyncTool,
-    SysReadInboxTool,
-)
-from omnigent.tools.builtins.list_comments import ListCommentsTool
-from omnigent.tools.builtins.list_models import SysListModelsTool
-from omnigent.tools.builtins.load_skill import (
-    LoadSkillTool,
-    find_skill_by_name,
-    format_skill_content,
-    format_skill_meta_text,
-    list_skill_resources,
-)
-from omnigent.tools.builtins.nimble_extract import NimbleExtractTool
-from omnigent.tools.builtins.nimble_research import NimbleResearchTool
-from omnigent.tools.builtins.read_skill_file import (
-    ReadSkillFileTool,
-)
-from omnigent.tools.builtins.scheduled_tasks import (
-    SysScheduledTaskCreateTool,
-    SysScheduledTaskDeleteTool,
-    SysScheduledTaskListTool,
-    SysScheduledTaskUpdateTool,
-)
-from omnigent.tools.builtins.session_rename import SysSessionRenameTool
-from omnigent.tools.builtins.spawn import (
-    SysSessionCloseTool,
-    SysSessionCreateTool,
-    SysSessionGetHistoryTool,
-    SysSessionGetInfoTool,
-    SysSessionListTool,
-    SysSessionSendTool,
-    SysSessionShareTool,
-)
-from omnigent.tools.builtins.timer import (
-    SysTimerCancelTool,
-    SysTimerSetTool,
-)
-from omnigent.tools.builtins.update_comment import UpdateCommentTool
-from omnigent.tools.builtins.web_read import WebReadTool
-from omnigent.tools.builtins.web_search import WebSearchTool
+if TYPE_CHECKING:
+    from omnigent.spec.types import SkillSpec
+    from omnigent.tools.base import Tool
+    from omnigent.tools.builtins.advise_models import SysAdviseModelsTool
+    from omnigent.tools.builtins.agents import (
+        SysAgentDownloadTool,
+        SysAgentGetTool,
+        SysAgentListTool,
+    )
+    from omnigent.tools.builtins.async_inbox import (
+        SysCallAsyncTool,
+        SysCancelAsyncTool,
+        SysReadInboxTool,
+    )
+    from omnigent.tools.builtins.list_comments import ListCommentsTool
+    from omnigent.tools.builtins.list_models import SysListModelsTool
+    from omnigent.tools.builtins.load_skill import (
+        LoadSkillTool,
+        find_skill_by_name,
+        format_skill_content,
+        format_skill_meta_text,
+        list_skill_resources,
+    )
+    from omnigent.tools.builtins.nimble_extract import NimbleExtractTool
+    from omnigent.tools.builtins.nimble_research import NimbleResearchTool
+    from omnigent.tools.builtins.read_skill_file import (
+        ReadSkillFileTool,
+    )
+    from omnigent.tools.builtins.scheduled_tasks import (
+        SysScheduledTaskCreateTool,
+        SysScheduledTaskDeleteTool,
+        SysScheduledTaskListTool,
+        SysScheduledTaskUpdateTool,
+    )
+    from omnigent.tools.builtins.session_rename import SysSessionRenameTool
+    from omnigent.tools.builtins.spawn import (
+        SysSessionCloseTool,
+        SysSessionCreateTool,
+        SysSessionGetHistoryTool,
+        SysSessionGetInfoTool,
+        SysSessionListTool,
+        SysSessionSendTool,
+        SysSessionShareTool,
+    )
+    from omnigent.tools.builtins.timer import (
+        SysTimerCancelTool,
+        SysTimerSetTool,
+    )
+    from omnigent.tools.builtins.update_comment import UpdateCommentTool
+    from omnigent.tools.builtins.web_read import WebReadTool
+    from omnigent.tools.builtins.web_search import WebSearchTool
 
 __all__ = [
     "BUILTIN_NAMES",
@@ -114,6 +117,63 @@ __all__ = [
     "list_skill_resources",
 ]
 
+# Submodule defining each re-exported name. Loaded on first access: every
+# ``serve-mcp`` process imports this package just for ``os_env``, and the full
+# tool graph costs it ~15MB.
+_EXPORT_MODULES = {
+    "ListCommentsTool": "list_comments",
+    "LoadSkillTool": "load_skill",
+    "NimbleExtractTool": "nimble_extract",
+    "NimbleResearchTool": "nimble_research",
+    "ReadSkillFileTool": "read_skill_file",
+    "SysAdviseModelsTool": "advise_models",
+    "SysAgentDownloadTool": "agents",
+    "SysAgentGetTool": "agents",
+    "SysAgentListTool": "agents",
+    "SysCallAsyncTool": "async_inbox",
+    "SysCancelAsyncTool": "async_inbox",
+    "SysListModelsTool": "list_models",
+    "SysReadInboxTool": "async_inbox",
+    "SysScheduledTaskCreateTool": "scheduled_tasks",
+    "SysScheduledTaskDeleteTool": "scheduled_tasks",
+    "SysScheduledTaskListTool": "scheduled_tasks",
+    "SysScheduledTaskUpdateTool": "scheduled_tasks",
+    "SysSessionCloseTool": "spawn",
+    "SysSessionCreateTool": "spawn",
+    "SysSessionGetHistoryTool": "spawn",
+    "SysSessionGetInfoTool": "spawn",
+    "SysSessionListTool": "spawn",
+    "SysSessionRenameTool": "session_rename",
+    "SysSessionSendTool": "spawn",
+    "SysSessionShareTool": "spawn",
+    "SysTimerCancelTool": "timer",
+    "SysTimerSetTool": "timer",
+    "UpdateCommentTool": "update_comment",
+    "WebReadTool": "web_read",
+    "WebSearchTool": "web_search",
+    "find_skill_by_name": "load_skill",
+    "format_skill_content": "load_skill",
+    "format_skill_meta_text": "load_skill",
+    "list_skill_resources": "load_skill",
+}
+
+
+def __getattr__(name: str) -> Any:
+    """
+    Import a re-exported name on first access.
+
+    :param name: Attribute requested from this package, e.g. ``"WebSearchTool"``.
+    :returns: The matching object from its submodule.
+    :raises AttributeError: If *name* is not re-exported here.
+    """
+    module = _EXPORT_MODULES.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(importlib.import_module(f"{__name__}.{module}"), name)
+    globals()[name] = value
+    return value
+
+
 # Lazy imports avoid circular import cycles — each tool's actual
 # class is imported only when the factory fires.
 
@@ -121,7 +181,55 @@ __all__ = [
 # a Tool. Callable is used instead of type[Tool] because the base
 # Tool.__init__ does not declare a config parameter — only some
 # subclasses (web search, nimble research, nimble extract) do.
-_BuiltinFactory = Callable[[dict[str, str]], Tool]
+_BuiltinFactory: TypeAlias = "Callable[[dict[str, str]], Tool]"
+
+
+def _create_web_search(config: dict[str, str]) -> Tool:
+    """
+    Lazy factory for WebSearchTool.
+
+    :param config: Tool config from the spec.
+    :returns: A WebSearchTool instance.
+    """
+    from omnigent.tools.builtins.web_search import WebSearchTool
+
+    return WebSearchTool(config=config)
+
+
+def _create_web_read(config: dict[str, str]) -> Tool:
+    """
+    Lazy factory for WebReadTool.
+
+    :param config: Tool config from the spec.
+    :returns: A WebReadTool instance.
+    """
+    from omnigent.tools.builtins.web_read import WebReadTool
+
+    return WebReadTool(config=config)
+
+
+def _create_nimble_research(config: dict[str, str]) -> Tool:
+    """
+    Lazy factory for NimbleResearchTool.
+
+    :param config: Tool config from the spec.
+    :returns: A NimbleResearchTool instance.
+    """
+    from omnigent.tools.builtins.nimble_research import NimbleResearchTool
+
+    return NimbleResearchTool(config=config)
+
+
+def _create_nimble_extract(config: dict[str, str]) -> Tool:
+    """
+    Lazy factory for NimbleExtractTool.
+
+    :param config: Tool config from the spec.
+    :returns: A NimbleExtractTool instance.
+    """
+    from omnigent.tools.builtins.nimble_extract import NimbleExtractTool
+
+    return NimbleExtractTool(config=config)
 
 
 def _create_upload_file(config: dict[str, str]) -> Tool:
@@ -251,10 +359,10 @@ def _create_hindsight_reflect(config: dict[str, str]) -> Tool:
 # instead.
 _BUILTIN_REGISTRY: dict[str, _BuiltinFactory | None] = {
     # User-enablable tools (factory present).
-    "web_search": lambda config: WebSearchTool(config=config),
-    "web_read": lambda config: WebReadTool(config=config),
-    "nimble_research": lambda config: NimbleResearchTool(config=config),
-    "nimble_extract": lambda config: NimbleExtractTool(config=config),
+    "web_search": _create_web_search,
+    "web_read": _create_web_read,
+    "nimble_research": _create_nimble_research,
+    "nimble_extract": _create_nimble_extract,
     "upload_file": _create_upload_file,
     "list_files": _create_list_files,
     "download_file": _create_download_file,
@@ -364,4 +472,6 @@ def any_skill_has_resources(
         ``skill_dir`` with files beside SKILL.md, or in
         references/, scripts/, or assets/.
     """
+    from omnigent.tools.builtins.load_skill import list_skill_resources
+
     return any(list_skill_resources(s) for s in skills)
