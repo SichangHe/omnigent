@@ -21,10 +21,18 @@
   - `serve-mcp` replaces itself with it at start, keeping pid and stdio, so no harness config changes
   - private memory: 34 -> 1 MB per process
   - relays tool calls to the runner; starts Python (`serve-mcp --tools-only`) only for a `sys_os_*` tool the relay lacks
-  - without the binary, or on Windows or with `OMNIGENT_BRIDGE_BIND_HOST`, Python serves as upstream does
+  - without a usable binary, or on Windows or with `OMNIGENT_BRIDGE_BIND_HOST`, Python serves as upstream does
   - build: `scripts/build_rust_mcp.sh`; parity test: `tests/harnesses/claude_native/test_rust_mcp_server.py`
 
+## installing
+
+- `scripts/build_fork_wheel.sh` on each platform makes `dist/omnigent-*+ours*.whl`; needs `cargo` and `uv`
+- bump `version` in `pyproject.toml` (`+oursN`) for each rollout
+- install into a new virtual environment beside the old one, so going back only means switching paths
+
 ## measuring
+
+- 6 fresh sessions, 3 Claude and 3 Codex, all Omnigent helper processes: 921 MB stock, 535 MB ours (`Pss`)
 
 - `Private_Dirty` in `/proc/PID/smaps_rollup`; RSS counts shared pages once per process, so it overstates
 - when a session's children import new modules after the fork, add them to `_NATIVE_SESSION_MODULES`

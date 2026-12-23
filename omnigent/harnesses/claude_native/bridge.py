@@ -7657,8 +7657,8 @@ def _exec_rust_mcp(bridge_dir: Path) -> None:
     the runner's relay does not serve.
 
     :param bridge_dir: Bridge directory path.
-    :returns: Only when this process must serve instead: no binary, or a
-        platform or sandbox posture that needs the TCP control server.
+    :returns: Only when this process must serve instead: no usable binary, or
+        a platform or sandbox posture that needs the TCP control server.
     """
     if (
         IS_WINDOWS
@@ -7671,16 +7671,18 @@ def _exec_rust_mcp(bridge_dir: Path) -> None:
         *(sys.executable, "-I", "-m", __spec__.name),
         *("serve-mcp", "--tools-only", "--bridge-dir", str(bridge_dir)),
     ]
-    os.execv(
-        _RUST_MCP_BINARY,
-        [
-            str(_RUST_MCP_BINARY),
-            str(bridge_dir),
-            str(_prepare_control_socket_path()),
-            str(_TOOL_RELAY_POST_TIMEOUT_S),
-            *local_tools,
-        ],
-    )
+    command = [
+        str(_RUST_MCP_BINARY),
+        str(bridge_dir),
+        str(_prepare_control_socket_path()),
+        str(_TOOL_RELAY_POST_TIMEOUT_S),
+        *local_tools,
+    ]
+    try:
+        os.execv(_RUST_MCP_BINARY, command)
+    except OSError as exc:
+        # E.g. a binary built for another platform.
+        print(f"cannot run {_RUST_MCP_BINARY}, using Python: {exc}", file=sys.stderr)
 
 
 def _serve_mcp(bridge_dir: Path, *, tools_only: bool = False) -> None:
