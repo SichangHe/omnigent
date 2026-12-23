@@ -15,9 +15,7 @@ import sys
 import time
 import urllib.request
 
-NOTE = (
-    "(Sent again: Omnigent went back to its old version and lost this message. If you already acted on it, do not repeat it.)"
-)
+NOTE = "(Sent again: Omnigent went back to its old version and lost this message. If you already acted on it, do not repeat it.)"
 # Texts that programs make again by themselves.
 AUTOMATIC = (
     "<task-notification", "<system-reminder", "[SYSTEM NOTIFICATION", "<command-", "<local-command", "/compact",
@@ -31,7 +29,9 @@ FROM_AGENTS = re.compile(
 
 
 def save(db: str, since: str, out: str) -> None:
-    rows = sqlite3.connect(f"file:{db}?mode=ro", uri=True).execute(
+    rows = sqlite3.connect(
+        f"file:{db}?mode=ro", uri=True
+    ).execute(
         "select lower(hex(i.conversation_id)), i.created_at, i.data from conversation_items i"
         " join conversations c on c.id = i.conversation_id and c.workspace_id = i.workspace_id"
         " where i.type = 1 and i.created_at >= ? and c.parent_conversation_id is null"  # not subagents
@@ -41,17 +41,38 @@ def save(db: str, since: str, out: str) -> None:
     found, seen = [], set()
     for session, at, data in rows:
         item = json.loads(data)
-        text = "".join(part.get("text", "") for part in item.get("content", []) if isinstance(part, dict))
+        text = "".join(
+            part.get("text", "") for part in item.get("content", []) if isinstance(part, dict)
+        )
         body = text.strip()
-        inner = body.split("\n", 1)[1].strip() if body.startswith("<pasted_content") and "\n" in body else body
-        if item.get("role") != "user" or not body or inner.startswith(AUTOMATIC) or (session, body) in seen:
+        inner = (
+            body.split("\n", 1)[1].strip()
+            if body.startswith("<pasted_content") and "\n" in body
+            else body
+        )
+        if (
+            item.get("role") != "user"
+            or not body
+            or inner.startswith(AUTOMATIC)
+            or (session, body) in seen
+        ):
             continue
         seen.add((session, body))
         agent = bool(FROM_AGENTS.match(inner))  # whatever is not recognized counts as a person's
-        found.append({"from": "agent" if agent else "person", "session": session, "at": at, "text": text, "sent": False})
+        found.append(
+            {
+                "from": "agent" if agent else "person",
+                "session": session,
+                "at": at,
+                "text": text,
+                "sent": False,
+            }
+        )
     found.sort(key=lambda entry: entry["from"] == "agent")
     write(out, found)
-    print(f"{sum(e['from'] == 'person' for e in found)} from people, {len(found)} in all, in {out}")
+    print(
+        f"{sum(e['from'] == 'person' for e in found)} from people, {len(found)} in all, in {out}"
+    )
 
 
 def write(path: str, entries: list[dict]) -> None:

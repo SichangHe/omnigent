@@ -21,6 +21,13 @@
   - without a usable binary, or on Windows, with `OMNIGENT_BRIDGE_BIND_HOST` or with startup tracing, Python serves as upstream does
   - build: `scripts/build_rust_mcp.sh`; parity test: `tests/harnesses/claude_native/test_rust_mcp_server.py`
 
+- logs stay small, `SharedRotatingFileHandler` in `omnigent/process_logging.py`
+  - a process's log moves to `.log.1` at 100 MB, replacing the one before; upstream's server log grew 0.4 GB a day
+
+- Codex sessions skip the plugin catalog, `_skip_unused_plugins` in `omnigent/harnesses/codex_native/app_server.py`
+  - Codex downloads it into each session's home, 122 MB in 8,400 files, although no plugin is configured
+  - left on when the user's Codex config names a plugin or marketplace, or sets `features.plugins`
+
 ## installing
 
 - `scripts/build_fork_wheel.sh` on each platform makes `dist/omnigent-*+ours*.whl`; needs `cargo` and `uv`
