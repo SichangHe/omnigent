@@ -291,6 +291,8 @@ _TOOL_CALL_TIMEOUT_S = 300.0
 _TOOL_RELAY_POST_TIMEOUT_S = _TOOL_CALL_TIMEOUT_S + 30.0
 # Backstop per-request threads above any expected client tool-call fan-out.
 _MAX_CONCURRENT_MCP_REQUESTS = 64
+# Built from ``rust/omnigent-mcp`` by ``scripts/build_rust_mcp.sh``.
+_RUST_MCP_BINARY = Path(__file__).resolve().parents[2] / "_bin" / "omnigent-mcp"
 # Web-UI → Claude input now flows through tmux send-keys, not
 # Claude's experimental Channels MCP capability. The runner writes
 # ``tmux.json`` after the Claude terminal launches; the harness
@@ -7625,7 +7627,7 @@ def main(argv: list[str] | None = None) -> None:
     """
     args = _parse_args(sys.argv[1:] if argv is None else argv)
     if args.command == "serve-mcp":
-        _serve_mcp(Path(args.bridge_dir))
+        _serve_mcp(Path(args.bridge_dir), tools_only=args.tools_only)
         return
     raise SystemExit(f"unknown command: {args.command}")
 
@@ -7641,15 +7643,52 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m omnigent.harnesses.claude_native.bridge")
     sub = parser.add_subparsers(dest="command", required=True)
     serve = sub.add_parser("serve-mcp")
+    serve.add_argument("--tools-only", action="store_true")
     serve.add_argument("--bridge-dir", required=True)
     return parser.parse_args(argv)
 
 
-def _serve_mcp(bridge_dir: Path) -> None:
+def _exec_rust_mcp(bridge_dir: Path) -> None:
+    """
+    Replace this process with the small Rust MCP server, when it is installed.
+
+    It keeps this pid and stdio, and holds ~1MB instead of ~34MB for the whole
+    session. It starts ``serve-mcp --tools-only`` for a ``sys_os_*`` call that
+    the runner's relay does not serve.
+
+    :param bridge_dir: Bridge directory path.
+    :returns: Only when this process must serve instead: no binary, or a
+        platform or sandbox posture that needs the TCP control server.
+    """
+    if (
+        IS_WINDOWS
+        or os.environ.get(BRIDGE_BIND_HOST_ENV_VAR, "").strip()
+        or not os.access(_RUST_MCP_BINARY, os.X_OK)
+    ):
+        return
+    _ensure_secure_dir(bridge_dir)
+    local_tools = [
+        *(sys.executable, "-I", "-m", __spec__.name),
+        *("serve-mcp", "--tools-only", "--bridge-dir", str(bridge_dir)),
+    ]
+    os.execv(
+        _RUST_MCP_BINARY,
+        [
+            str(_RUST_MCP_BINARY),
+            str(bridge_dir),
+            str(_prepare_control_socket_path()),
+            str(_TOOL_RELAY_POST_TIMEOUT_S),
+            *local_tools,
+        ],
+    )
+
+
+def _serve_mcp(bridge_dir: Path, *, tools_only: bool = False) -> None:
     """
     Run the MCP stdio server and the local control HTTP endpoint.
 
     :param bridge_dir: Bridge directory path.
+    :param tools_only: Serve stdio only, as the Rust server's child.
     :returns: None when stdin closes.
     """
     os.environ[BRIDGE_DIR_ENV_VAR] = str(bridge_dir)
@@ -7660,9 +7699,11 @@ def _serve_mcp(bridge_dir: Path) -> None:
     if not isinstance(token, str) or not token:
         raise SystemExit("bridge config missing token")
 
+    if not tools_only:
+        _exec_rust_mcp(bridge_dir)
     notification_queue: queue.Queue[_JsonObject | None] = queue.Queue()
     stdout_lock = threading.Lock()
-    httpd = _start_http_ingress(bridge_dir, token, notification_queue)
+    httpd = None if tools_only else _start_http_ingress(bridge_dir, token, notification_queue)
     tools, close_tools = _build_tools(config)
     writer = threading.Thread(
         target=_notification_writer,
@@ -7675,8 +7716,9 @@ def _serve_mcp(bridge_dir: Path) -> None:
         _stdio_jsonrpc_loop(tools, stdout_lock, bridge_dir)
     finally:
         notification_queue.put(None)
-        httpd.shutdown()
-        httpd.server_close()
+        if httpd is not None:
+            httpd.shutdown()
+            httpd.server_close()
         close_tools()
 
 
@@ -7725,11 +7767,9 @@ def _start_http_ingress(
     return httpd
 
 
-def _start_unix_control_server(
-    handler_cls: type[BaseHTTPRequestHandler],
-) -> tuple[socketserver.BaseServer, Path]:
+def _prepare_control_socket_path() -> Path:
     """
-    Bind the control server to a Unix domain socket and return it with the path.
+    Return this process's control socket path, in a validated, reaped root.
 
     The socket lives directly under the harness socket root — short by
     design, since ``sun_path`` caps at 104 bytes on macOS — as
@@ -7739,8 +7779,7 @@ def _start_unix_control_server(
     Sockets left behind by ``serve-mcp`` processes that died without cleanup
     (a killed pane) are reaped first, by owner pid.
 
-    :param handler_cls: Request handler class.
-    :returns: The bound, listening server and its socket path (mode 0600).
+    :returns: The path to bind; nothing exists there yet.
     """
     from omnigent.inner._proc import process_alive
     from omnigent.runtime.harnesses.paths import resolve_harness_tmp_parent
@@ -7758,7 +7797,19 @@ def _start_unix_control_server(
         if owner == os.getpid() or not process_alive(owner):
             with contextlib.suppress(OSError):
                 stale.unlink()
-    socket_path = root / f"{_MCP_SOCKET_PREFIX}{os.getpid()}{_MCP_SOCKET_SUFFIX}"
+    return root / f"{_MCP_SOCKET_PREFIX}{os.getpid()}{_MCP_SOCKET_SUFFIX}"
+
+
+def _start_unix_control_server(
+    handler_cls: type[BaseHTTPRequestHandler],
+) -> tuple[socketserver.BaseServer, Path]:
+    """
+    Bind the control server to a Unix domain socket and return it with the path.
+
+    :param handler_cls: Request handler class.
+    :returns: The bound, listening server and its socket path (mode 0600).
+    """
+    socket_path = _prepare_control_socket_path()
 
     class _UnixControlServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         """Threaded HTTP server on a Unix socket; removes the socket file on close."""

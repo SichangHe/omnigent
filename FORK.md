@@ -17,6 +17,12 @@
 - lazy exports, `omnigent/tools/builtins/__init__.py`
   - every `serve-mcp` process imports this package only for `os_env`
   - private memory: 47 -> 34 MB per process
+- Rust tool server, `rust/omnigent-mcp`
+  - `serve-mcp` replaces itself with it at start, keeping pid and stdio, so no harness config changes
+  - private memory: 34 -> 1 MB per process
+  - relays tool calls to the runner; starts Python (`serve-mcp --tools-only`) only for a `sys_os_*` tool the relay lacks
+  - without the binary, or on Windows or with `OMNIGENT_BRIDGE_BIND_HOST`, Python serves as upstream does
+  - build: `scripts/build_rust_mcp.sh`; parity test: `tests/harnesses/claude_native/test_rust_mcp_server.py`
 
 ## measuring
 
