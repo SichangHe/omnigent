@@ -1,0 +1,15 @@
+[package]
+name = "omnigent-mcp"
+version = "0.1.0"
+edition = "2024"
+description = "Small stdio MCP server for one native Omnigent session"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true
