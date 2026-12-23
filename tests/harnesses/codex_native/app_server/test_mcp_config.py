@@ -508,3 +508,30 @@ async def test_start_writes_fresh_mcp_config_without_leading_blanks(
         "env": {"OMNIGENT_DATA_DIR": str(data_dir())},
         "tools": _PLAIN_TOOL_APPROVALS,
     }
+
+
+@pytest.mark.parametrize(
+    "config,expected",
+    [
+        ("", False),
+        ('model = "m"\n[features]\n# note\n[projects."/"]\ntrust_level = "trusted"\n', False),
+        ("[features]\nplugins = true\n", True),
+        ('[plugins."a@b"]\nenabled = true\n', None),
+        ('[marketplaces.b]\nsource = "x"\n', None),
+    ],
+)
+def test_plugins_are_off_unless_the_user_has_some(
+    tmp_path: Path, config: str, expected: bool | None
+) -> None:
+    """An unused plugin catalog is not downloaded into every session."""
+    path = tmp_path / "config.toml"
+    path.write_text(config)
+    app_server._skip_unused_plugins(tmp_path)
+    app_server._skip_unused_plugins(tmp_path)
+    after = tomllib.loads(path.read_text())
+    assert after.get("features", {}).get("plugins") is expected
+    if expected is not False:
+        assert path.read_text() == config
+    for table, value in tomllib.loads(config).items():
+        if table != "features":
+            assert after[table] == value

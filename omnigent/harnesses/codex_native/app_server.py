@@ -1078,6 +1078,25 @@ def _inject_mcp_server_config(
     _write_private_config(config_path, rendered)
 
 
+def _skip_unused_plugins(codex_home: Path) -> None:
+    """
+    Turn plugins off in the private config when the user configured none.
+
+    Otherwise Codex downloads its plugin catalog, 120MB in 8000 files, into
+    every session's home.
+
+    :param codex_home: Private per-session CODEX_HOME directory.
+    """
+    config_path = codex_home / "config.toml"
+    document = tomlkit.parse(config_path.read_text(encoding="utf-8"))
+    if document.get("plugins") or document.get("marketplaces"):
+        return
+    features = document.setdefault("features", tomlkit.table())
+    if "plugins" not in features:
+        features["plugins"] = False
+        _write_private_config(config_path, tomlkit.dumps(document))
+
+
 class CodexAppServerResponseError(RuntimeError):
     """Structured JSON-RPC error returned by the Codex app-server."""
 
@@ -2899,6 +2918,7 @@ class CodexNativeAppServer:
             mcp_servers=mcp_servers,
             routed_spawns=routed_spawns,
         )
+        _skip_unused_plugins(self.codex_home)
         if self.pinned_model:
             _pin_codex_config_model(self.codex_home, self.pinned_model)
             if model_migration_target is not None:
