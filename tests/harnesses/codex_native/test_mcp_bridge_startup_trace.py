@@ -27,6 +27,8 @@ def startup_trace(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> McpStartup
     tracer = McpStartupTrace()
     monkeypatch.setattr(mcp_bridge, "trace", tracer)
     monkeypatch.setattr(bridge, "_startup_trace", tracer)
+    # These tests run the Python server inside pytest.
+    monkeypatch.setattr(bridge, "_RUST_MCP_BINARY", tmp_path / "no-binary")
     return tracer
 
 
