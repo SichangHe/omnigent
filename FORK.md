@@ -27,6 +27,14 @@
 - bump `version` in `pyproject.toml` (`+oursN`) for each rollout
 - base on a release at least 7 days old, as upstream's `uv.toml` asks of every dependency
 - install into a new virtual environment beside the old one, so going back only means switching paths
+- `scripts/switch_install.sh to OLD_VENV NEW_VENV` backs up the database and systemd units, then switches; `back` undoes it
+    - going back drops what was written after the switch, as a new version migrates the database; that database is kept as `chat.db.after`
+
+## measured
+
+- on a copy of Oak's database, 6 resumed or new sessions (3 Claude, 3 Codex), Dec 23 2026, upstream 0.21.0 -> 0.26.0+ours1
+    - memory without the agent CLIs: 1521 -> 1053 MB (1522 after going back)
+    - CPU: 25% -> 11% of a core (23% after going back)
 
 ## measuring
 
