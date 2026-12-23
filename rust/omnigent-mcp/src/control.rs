@@ -72,9 +72,9 @@ fn serve(stream: UnixStream, token: &str, out: &Sender<Vec<u8>>) -> std::io::Res
         },
         _ => ("404 Not Found", ""),
     };
-    write!(
-        writer,
+    let response = format!(
         "HTTP/1.0 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
-    )
+    );
+    writer.write_all(response.as_bytes())
 }

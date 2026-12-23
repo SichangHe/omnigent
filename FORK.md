@@ -18,8 +18,15 @@
   - `serve-mcp` replaces itself with it at start, keeping pid and stdio, so no harness config changes
   - private memory: 34 -> 1 MB per process
   - relays tool calls to the runner
-  - without the binary, or on Windows, with `OMNIGENT_BRIDGE_BIND_HOST` or with startup tracing, Python serves as upstream does
+  - without a usable binary, or on Windows, with `OMNIGENT_BRIDGE_BIND_HOST` or with startup tracing, Python serves as upstream does
   - build: `scripts/build_rust_mcp.sh`; parity test: `tests/harnesses/claude_native/test_rust_mcp_server.py`
+
+## installing
+
+- `scripts/build_fork_wheel.sh` on each platform makes `dist/omnigent-*+ours*.whl`; needs `cargo` and `uv`
+- bump `version` in `pyproject.toml` (`+oursN`) for each rollout
+- base on a release at least 7 days old, as upstream's `uv.toml` asks of every dependency
+- install into a new virtual environment beside the old one, so going back only means switching paths
 
 ## measuring
 
