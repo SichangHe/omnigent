@@ -29,6 +29,7 @@
 - install into a new virtual environment beside the old one, so going back only means switching paths
 - `scripts/switch_install.sh to OLD_VENV NEW_VENV` backs up the database and systemd units, then switches; `back` undoes it
     - going back drops what was written after the switch, as a new version migrates the database; that database is kept as `chat.db.after`
+    - `scripts/resend_messages.py` saves messages from it and sends them again
 
 ## measured
 
