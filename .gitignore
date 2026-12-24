@@ -105,6 +105,7 @@ web/package-lock.json
 # Generated demo recordings belong in PR evidence or artifacts, not Git.
 recordings/
 
-# Rust MCP server build
+# Rust MCP server and status relay builds
 /omnigent/_bin/
 /rust/omnigent-mcp/target/
+/rust/omnigent-status-relay/target/

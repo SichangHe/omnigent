@@ -494,7 +494,7 @@ include = ["omnigent*"]
 
 [tool.setuptools.package-data]
 "omnigent.harnesses.claude_native" = ["shells/bash", "shells/zsh"]
-"omnigent" = ["_bin/omnigent-mcp"]
+"omnigent" = ["_bin/omnigent-mcp", "_bin/omnigent-status-relay"]
 "omnigent.db" = ["alembic.ini"]
 "omnigent.db.migrations" = ["script.py.mako"]
 "omnigent.resources.examples" = ["*.yaml", "*.sh", "debby/**/*", "polly/**/*"]

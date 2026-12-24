@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import fcntl
+import json
 import os
 import select
 import signal
+import struct
 import subprocess
 import sys
+import termios
 import time
 import tty
 from collections.abc import Iterator
@@ -18,11 +22,31 @@ import pytest
 
 from omnigent.terminals.program_status import (
     _REPLY,
+    _RUST_RELAY,
     _UNSENT_INPUT_LIMIT,
     ProgramStatus,
     ProgramStatusParser,
+    ProgramStatusReader,
     parse_report,
 )
+
+_PYTHON_RELAY = (
+    "from pathlib import Path; from omnigent.terminals import program_status as p; "
+    "p._RUST_RELAY = Path('/nonexistent'); p.main()"
+)
+_NO_RUST = pytest.mark.skipif(
+    not os.access(_RUST_RELAY, os.X_OK), reason="run scripts/build_rust_mcp.sh first"
+)
+
+
+@pytest.fixture(
+    params=[
+        pytest.param([sys.executable, "-c", _PYTHON_RELAY], id="python"),
+        pytest.param([str(_RUST_RELAY)], id="rust", marks=_NO_RUST),
+    ]
+)
+def relay_command(request: pytest.FixtureRequest) -> list[str]:
+    return request.param
 
 
 @pytest.mark.parametrize("ending", [b"\x07", b"\x1b\\"])
@@ -123,13 +147,18 @@ def test_output_is_preserved_except_capability_query(chunk_size: int) -> None:
     assert queries == [True]
 
 
-@pytest.mark.parametrize("failure", ["missing", "not-executable", "stdin-eof", "stdin-eio"])
-def test_relay_process_failure_cleanup(tmp_path: Path, failure: str) -> None:
+@pytest.mark.parametrize(
+    "failure", ["missing", "not-executable", "stdin-eof", "stdin-eio", "stdin-closed"]
+)
+def test_relay_process_failure_cleanup(
+    tmp_path: Path, failure: str, relay_command: list[str]
+) -> None:
     """Exercise exec errors and input loss with a real child and PTY."""
     state_file = tmp_path / "status.json"
     ready = tmp_path / "ready"
     command = [str(tmp_path / "command")]
-    wrapper = "from omnigent.terminals.program_status import main; main()"
+    if failure in {"stdin-eof", "stdin-eio"} and relay_command == [str(_RUST_RELAY)]:
+        pytest.skip("patches os.read; stdin-closed covers the Rust relay")
     if failure == "not-executable":
         Path(command[0]).write_text("#!/bin/sh\nexit 0\n")
     if failure.startswith("stdin-"):
@@ -144,10 +173,13 @@ def test_relay_process_failure_cleanup(tmp_path: Path, failure: str) -> None:
             "pending.write_text(str(os.getpid())); pending.replace(ready); "
             "time.sleep(30)",
         ]
+    if failure in {"stdin-eof", "stdin-eio"}:
         # Inject only the outer input failure; fork, inner PTY and child are real.
         wrapper = (
             "import errno,os\n"
-            "from omnigent.terminals.program_status import main\n"
+            "from pathlib import Path\n"
+            "from omnigent.terminals import program_status as p\n"
+            "p._RUST_RELAY = Path('/nonexistent')\n"
             "read = os.read\n"
             "def disconnected_read(fd, size):\n"
             " if fd == 0:\n"
@@ -158,15 +190,14 @@ def test_relay_process_failure_cleanup(tmp_path: Path, failure: str) -> None:
             )
             + " return read(fd, size)\n"
             "os.read = disconnected_read\n"
-            "main()\n"
+            "p.main()\n"
         )
+        relay_command = [sys.executable, "-c", wrapper]
     master, slave = os.openpty()
     try:
         with subprocess.Popen(
             [
-                sys.executable,
-                "-c",
-                wrapper,
+                *relay_command,
                 "--state-file",
                 str(state_file),
                 "--app",
@@ -184,7 +215,11 @@ def test_relay_process_failure_cleanup(tmp_path: Path, failure: str) -> None:
                     assert process.poll() is None
                     time.sleep(0.01)
                 assert ready.exists(), "child never became ready"
-                os.write(master, b"x")
+                if failure == "stdin-closed":
+                    os.close(master)
+                    master = -1
+                else:
+                    os.write(master, b"x")
             output, _ = process.communicate(timeout=10)
             assert b"Traceback" not in output, output
             if failure.startswith("stdin-"):
@@ -197,19 +232,18 @@ def test_relay_process_failure_cleanup(tmp_path: Path, failure: str) -> None:
                 assert b"cannot exec" in output
             assert not state_file.exists()
     finally:
-        os.close(master)
+        if master >= 0:
+            os.close(master)
         os.close(slave)
 
 
 @contextlib.contextmanager
 def _start_relay(
-    state_file: Path, command: list[str], stdin: int
+    relay_command: list[str], state_file: Path, command: list[str], stdin: int
 ) -> Iterator[subprocess.Popen[bytes]]:
     with subprocess.Popen(
         [
-            sys.executable,
-            "-c",
-            "from omnigent.terminals.program_status import main; main()",
+            *relay_command,
             "--state-file",
             str(state_file),
             "--app",
@@ -254,7 +288,7 @@ def _write_until_stalled(master: int, data: bytes) -> int:
 
 @pytest.mark.parametrize("child_on_stop", ["ignores", "exits"])
 def test_stop_signal_releases_relay_blocked_on_unread_input(
-    tmp_path: Path, child_on_stop: str
+    tmp_path: Path, child_on_stop: str, relay_command: list[str]
 ) -> None:
     """A raw-mode child that stops reading input cannot keep the relay and its PTY alive."""
     state_file = tmp_path / "status.json"
@@ -275,7 +309,7 @@ def test_stop_signal_releases_relay_blocked_on_unread_input(
     tty.setraw(slave)
     os.set_blocking(master, False)
     try:
-        with _start_relay(state_file, command, slave) as process:
+        with _start_relay(relay_command, state_file, command, slave) as process:
             _wait_for_file(ready, process)
             child = int(ready.read_text())
             flood = b"x" * (1 << 20)
@@ -300,7 +334,9 @@ def test_stop_signal_releases_relay_blocked_on_unread_input(
         os.close(slave)
 
 
-def test_backed_up_input_reaches_the_child_intact(tmp_path: Path) -> None:
+def test_backed_up_input_reaches_the_child_intact(
+    tmp_path: Path, relay_command: list[str]
+) -> None:
     """Input and a query reply queued while the child is not reading arrive once, in order."""
     ready = tmp_path / "ready"
     resume = tmp_path / "resume"
@@ -324,7 +360,7 @@ def test_backed_up_input_reaches_the_child_intact(tmp_path: Path) -> None:
     os.set_blocking(master, False)
     try:
         with _start_relay(
-            tmp_path / "status.json", [sys.executable, "-c", child_script], slave
+            relay_command, tmp_path / "status.json", [sys.executable, "-c", child_script], slave
         ) as process:
             _wait_for_file(ready, process)
             written = _write_until_stalled(master, payload)
@@ -348,7 +384,9 @@ def test_backed_up_input_reaches_the_child_intact(tmp_path: Path) -> None:
         os.close(slave)
 
 
-def test_query_replies_stop_queueing_at_the_limit_and_resume(tmp_path: Path) -> None:
+def test_query_replies_stop_queueing_at_the_limit_and_resume(
+    tmp_path: Path, relay_command: list[str]
+) -> None:
     """Replies to a child that is not reading stop queueing at the limit, then resume."""
     resume = tmp_path / "resume"
     backlog = tmp_path / "backlog"
@@ -377,7 +415,7 @@ def test_query_replies_stop_queueing_at_the_limit_and_resume(tmp_path: Path) -> 
     tty.setraw(slave)
     try:
         with _start_relay(
-            tmp_path / "status.json", [sys.executable, "-c", child_script], slave
+            relay_command, tmp_path / "status.json", [sys.executable, "-c", child_script], slave
         ) as process:
             assert process.stdout is not None
             # The relay forwards this marker only after handling every earlier query.
@@ -395,6 +433,209 @@ def test_query_replies_stop_queueing_at_the_limit_and_resume(tmp_path: Path) -> 
         assert drained == _REPLY * replies
         assert _UNSENT_INPUT_LIMIT // len(_REPLY) <= replies < queries
         assert after.read_bytes() == _REPLY
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def test_relay_records_status_and_runs_the_command_in_place(
+    tmp_path: Path, relay_command: list[str]
+) -> None:
+    """Status, window size, a hidden query and the exit code survive the relay."""
+    state_file = tmp_path / "status.json"
+    message = base64.b64encode('Say "é😀"'.encode()).decode()
+    report = f"state=blocked:app=claude-code:kind=question:msg={message}"
+    child_script = (
+        "import os, signal, tty\n"
+        "tty.setraw(0)\n"
+        f"os.write(1, b'\\x1b]7501;?\\x07\\x1b]7501;state=error:app=other\\x07"
+        f"\\x1b]7501;{report}\\x07')\n"
+        f"reply = os.read(0, {len(_REPLY)})\n"
+        f"assert reply == {_REPLY!r}\n"
+        "resized = []\n"
+        "signal.signal(signal.SIGWINCH, lambda *_: resized.append(os.get_terminal_size(0)))\n"
+        "print(tuple(os.get_terminal_size(0)), 'started', end='', flush=True)\n"
+        "os.read(0, 1)\n"
+        "print(tuple(resized[-1]), end='', flush=True)\n"
+        "os._exit(7)\n"
+    )
+    master, slave = os.openpty()
+    try:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("4H", 33, 101, 0, 0))
+        with _start_relay(
+            relay_command, state_file, [sys.executable, "-c", child_script], slave
+        ) as process:
+            assert process.stdout is not None
+            output = b""
+            deadline = time.monotonic() + 10
+            while b"started" not in output:
+                assert time.monotonic() < deadline, output
+                if select.select([process.stdout], [], [], 0.1)[0]:
+                    output += os.read(process.stdout.fileno(), 65536)
+            reader = ProgramStatusReader(state_file)
+            assert reader.status == ProgramStatus(
+                "blocked", app="claude-code", kind="question", message='Say "é😀"'
+            )
+            record = json.loads(state_file.read_text())
+            assert record["relay_pid"] == process.pid
+            assert reader.child_pid == record["pid"] != process.pid
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("4H", 40, 120, 0, 0))
+            process.send_signal(signal.SIGWINCH)
+            time.sleep(0.3)
+            os.write(master, b"x")
+            rest, _ = process.communicate(timeout=10)
+        output += rest
+        assert process.returncode == 7, output
+        assert b"7501;?" not in output
+        assert b"(101, 33) started(120, 40)" in output
+        assert not state_file.exists()
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+@_NO_RUST
+def test_python_entry_point_becomes_the_rust_relay(tmp_path: Path) -> None:
+    """The launch command stays Python; the process then is the Rust relay, with the same pid."""
+    state_file = tmp_path / "status.json"
+    main = [sys.executable, "-c", "from omnigent.terminals.program_status import main; main()"]
+    master, slave = os.openpty()
+    try:
+        with _start_relay(main, state_file, ["sleep", "30"], slave) as process:
+            _wait_for_file(state_file, process)
+            command = subprocess.check_output(["ps", "-o", "args=", "-p", str(process.pid)])
+            assert command.startswith(str(_RUST_RELAY).encode())
+            process.terminate()
+            assert process.wait(timeout=10) == -signal.SIGTERM
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def test_relay_ends_quietly_when_its_terminal_closes(
+    tmp_path: Path, relay_command: list[str]
+) -> None:
+    """A closed pane loses input, output and errors at once, while the child still writes."""
+    state_file = tmp_path / "status.json"
+    master, slave = os.openpty()
+    command = ["--state-file", str(state_file), "--app", "claude-code", "--", "yes"]
+    with subprocess.Popen(
+        [*relay_command, *command], stdin=slave, stdout=slave, stderr=slave
+    ) as process:
+        os.close(slave)
+        try:
+            _wait_for_file(state_file, process)
+            child = json.loads(state_file.read_text())["pid"]
+            os.close(master)
+            # Python: 1, or 120 when it cannot flush its own error message.
+            assert process.wait(timeout=10) in {1, 120}
+        finally:
+            if process.poll() is None:
+                process.kill()
+    with pytest.raises(ProcessLookupError):
+        os.kill(child, 0)
+    assert not state_file.exists()
+
+
+@pytest.mark.parametrize("inherited", ["ignored", "blocked"])
+def test_rust_relay_sees_its_child_exit_whatever_it_inherits(
+    tmp_path: Path, inherited: str, relay_command: list[str]
+) -> None:
+    """The grandchild keeps the PTY open, so only the child's exit can end the relay."""
+    if relay_command != [str(_RUST_RELAY)]:
+        pytest.skip("the Python relay polls instead")
+    setup = {
+        "ignored": "signal.signal(signal.SIGCHLD, signal.SIG_IGN)",
+        "blocked": "signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGCHLD])",
+    }[inherited]
+    launcher = f"import os, signal, sys; {setup}; os.execv(sys.argv[1], sys.argv[1:])"
+    master, slave = os.openpty()
+    try:
+        with _start_relay(
+            [sys.executable, "-c", launcher, *relay_command],
+            tmp_path / "status.json",
+            ["sh", "-c", "trap '' HUP; sleep 6 & exit 5"],
+            slave,
+        ) as process:
+            assert process.wait(timeout=5) == 5
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+_REPORTS = [
+    b"state=working:app=claude-code",
+    b"state=blocked:app=claude-code:kind=auth",
+    b"state=blocked:app=claude-code:kind=future:msg=" + base64.b64encode(b'a "quoted" \\ line'),
+    b" app = claude-code :broken: state=idle : kind=auth",
+    b"state=working:app=claude-code:id=a/b",
+    b"state=working:app=other",
+    b"state=clear:app=other",
+    b"state=error:app=claude-code:msg=QQ",
+    b"state=error:app=claude-code:msg=QQ=",
+    b"state=error:app=claude-code:msg=QQ===",
+    b"state=error:app=claude-code:msg=QUI=QQ",
+    b"state=error:app=claude-code:msg=/w==",
+    b"state=error:app=claude-code:msg=" + base64.b64encode(b"a" * 2048),
+    b"state=error:app=claude-code:msg=" + base64.b64encode(b"a" * 2049),
+    b"state=error:app=claude-code:msg=" + base64.b64encode("\u0085".encode()),
+    b"state=error:app=claude-code:title=" + base64.b64encode(b"a" * 193),
+    b"state=error:app=claude-code:" + b"k" * 17 + b"=value",
+    b"state=error:app=claude-code:id=",
+    b"state=error:app=claude-code:unknown=" + b"x" * 4096,
+    b"state=clear",
+]
+
+
+def test_relay_records_what_the_parser_accepts(tmp_path: Path, relay_command: list[str]) -> None:
+    """Each report follows a fixed one; whether it replaces that must match `parse_report`."""
+    state_file = tmp_path / "status.json"
+    baseline = b"\x1b]7501;state=done:app=claude-code\x07"
+    endings = [b"\x07", b"\x1b\\", b"\x18"]
+    steps = [(body, ending) for body in _REPORTS for ending in endings]
+    resets = [b"\x1b]133;A\x07", b"\x1b]133;A;x=1\x1b\\", b"\x1b]133;B\x07", b"\x1bc"]
+    stream = [b"\x1b]7501;" + body + ending for body, ending in steps] + resets
+    script = tmp_path / "child.py"
+    script.write_text(
+        "import os, tty\ntty.setraw(0)\n"
+        f"for part in {stream!r}:\n"
+        f"    for data in ({baseline!r} + part[:9], part[9:] + b'<next>'):\n"
+        "        while data:\n            data = data[os.write(1, data):]\n"
+        "    os.read(0, 1)\n"
+        "os.write(1, b'\\x1b]unfinished')\n"
+    )
+    master, slave = os.openpty()
+    try:
+        with _start_relay(
+            relay_command, state_file, [sys.executable, str(script)], slave
+        ) as process:
+            assert process.stdout is not None
+            reader = ProgramStatusReader(state_file)
+            for i, part in enumerate(stream):
+                expected_output = baseline + part + b"<next>"
+                output = b""
+                deadline = time.monotonic() + 10
+                while len(output) < len(expected_output):
+                    assert time.monotonic() < deadline, output
+                    if select.select([process.stdout], [], [], 0.1)[0]:
+                        output += os.read(process.stdout.fileno(), 65536)
+                assert output == expected_output
+                expected: ProgramStatus | None = ProgramStatus("done", app="claude-code")
+                if i >= len(steps):
+                    # "done" outlives a prompt, but not a full reset.
+                    expected = None if part == b"\x1bc" else expected
+                elif steps[i][1] != b"\x18" and len(part) <= 4096:
+                    report = parse_report(steps[i][0])
+                    if report is not None and report.id is None:
+                        if report.state == "clear" and report.app in {None, "claude-code"}:
+                            expected = None
+                        elif report.state != "clear" and report.app == "claude-code":
+                            expected = report
+                assert reader.status == expected, part
+                os.write(master, b"x")
+            rest, _ = process.communicate(timeout=10)
+            assert rest == b"\x1b]unfinished"
+            assert process.returncode == 0
     finally:
         os.close(master)
         os.close(slave)

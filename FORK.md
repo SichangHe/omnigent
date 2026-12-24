@@ -21,6 +21,12 @@
   - without a usable binary, or on Windows, with `OMNIGENT_BRIDGE_BIND_HOST` or with startup tracing, Python serves as upstream does
   - build: `scripts/build_rust_mcp.sh`; parity test: `tests/harnesses/claude_native/test_rust_mcp_server.py`
 
+- Rust status relay, `rust/omnigent-status-relay`
+  - sits between tmux and each Claude terminal; `omnigent/terminals/program_status.py` replaces itself with it at start, keeping pid and terminal
+  - private memory: 8.5 -> 0.1 MB per terminal; idle wake-ups: 5 -> 0 a second; CPU for the same 8 MB of output: 0.48 -> 0.09 s
+  - without a usable binary, Python relays as upstream does; the binary is static on Linux, as one that starts but cannot load glibc would not fall back
+  - build: `scripts/build_rust_mcp.sh`; the relay tests in `tests/terminals/test_program_status.py` run against both
+
 - logs stay small, `SharedRotatingFileHandler` in `omnigent/process_logging.py`
   - a process's log moves to `.log.1` at 100 MB, replacing the one before; upstream's server log grew 0.4 GB a day
 

@@ -23,6 +23,8 @@ _SEGMENT = re.compile(r"[A-Za-z0-9_.+-]{1,32}")
 _REPLY = b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\"
 # A child that stops reading its input cannot queue query replies without bound.
 _UNSENT_INPUT_LIMIT = 1 << 20
+# Built from ``rust/omnigent-status-relay`` by ``scripts/build_rust_mcp.sh``.
+_RUST_RELAY = Path(__file__).resolve().parents[1] / "_bin" / "omnigent-status-relay"
 
 
 @dataclass(frozen=True)
@@ -410,6 +412,11 @@ def main() -> None:
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("a command is required")
+    if os.access(_RUST_RELAY, os.X_OK):
+        state = ["--state-file", str(args.state_file), "--app", args.app]
+        # Keeps the pid and terminal; returns if the binary is for another platform.
+        with contextlib.suppress(OSError):
+            os.execv(_RUST_RELAY, [str(_RUST_RELAY), *state, "--", *command])
     code = relay(args.state_file, args.app, command)
     if code < 0:
         if -code != signal.SIGKILL:
