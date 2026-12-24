@@ -28,6 +28,10 @@
   - Codex downloads it into each session's home, 122 MB in 8,400 files, although no plugin is configured
   - left on when the user's Codex config names a plugin or marketplace, or sets `features.plugins`
 
+- a resumed Codex session keeps its model, `_codex_thread_last_model` in `omnigent/runner/native/orchestration.py`
+  - order: selected model, `--model` in the launch args, the agent spec's, the thread's last one if still offered, the default
+  - upstream took the default and sent only the provider, for which Codex drops the thread's saved model
+
 ## installing
 
 - `scripts/build_fork_wheel.sh` on each platform makes `dist/omnigent-*+ours*.whl`; needs `cargo` and `uv`
