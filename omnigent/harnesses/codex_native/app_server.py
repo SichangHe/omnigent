@@ -5620,6 +5620,7 @@ async def preload_codex_thread_for_resume(
     retain_client: bool = False,
     cwd: Path | None = None,
     model_provider: str | None = None,
+    model: str | None = None,
     rollout_path: Path | None = None,
 ) -> CodexAppServerClient | None:
     """
@@ -5641,6 +5642,8 @@ async def preload_codex_thread_for_resume(
     :param cwd: Session working directory for resolving additional writable roots.
     :param model_provider: Launch-selected provider to apply over persisted thread settings.
         None preserves Codex's default resume behavior.
+    :param model: Model the launch runs. Sent only along with a provider: Codex then
+        drops the thread's saved model for the one in its config.
     :param rollout_path: Thread rollout to restamp when Codex refuses the resume
         because its effective provider differs, e.g. under a managed config,
         because an organization policy requires another provider, or because
@@ -5661,6 +5664,8 @@ async def preload_codex_thread_for_resume(
         # config and the refreshed rollout name a different one.
         if model_provider is not None:
             params["modelProvider"] = model_provider
+            if model is not None:
+                params["model"] = model
         effective_cwd, additional_roots = codex_workspace_roots(
             terminal_launch_args or (), cwd or Path.cwd()
         )
@@ -5725,9 +5730,10 @@ async def preload_codex_thread_for_resume(
             await asyncio.to_thread(
                 _restamp_codex_rollout_model_provider, rollout_path, current_provider
             )
-            await client.request(
-                "thread/resume", {**resume_params, "modelProvider": current_provider}
-            )
+            retry_params: CodexParams = {**resume_params, "modelProvider": current_provider}
+            if model is not None:
+                retry_params["model"] = model
+            await client.request("thread/resume", retry_params)
         if retain_client:
             retained = True
             return client

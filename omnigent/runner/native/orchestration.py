@@ -5723,6 +5723,8 @@ async def _auto_create_codex_terminal(
         write_bridge_startup_timeout,
         write_bridge_state,
     )
+    from omnigent.harnesses.codex_native.launch_args import codex_launch_args_model
+    from omnigent.inference_config import binding_for_harness, load_runtime_inference_config
     from omnigent.inner.codex_executor import codex_extended_catalog_env
 
     launch_config = await _codex_native_launch_config(
@@ -5784,21 +5786,32 @@ async def _auto_create_codex_terminal(
     # Resolved before the fork/cold-resume branches below so any rollout
     # synthesis can stamp session_meta.model_provider with the provider
     # this launch actually routes through.
-    unpinned_model = _codex_native_model_from_spec(agent_spec)
-    default_model = launch_config.model_override or unpinned_model
+    _codex_terminal_args = launch_config.terminal_launch_args or ()
+    unpinned_model = codex_launch_args_model(
+        _codex_terminal_args
+    ) or _codex_native_model_from_spec(agent_spec)
+    codex_binding = binding_for_harness(load_runtime_inference_config(), "codex-native")
+    model_pick = launch_config.model_override
+    if (
+        model_pick is None
+        and unpinned_model is None
+        and codex_binding is None
+        and launch_config.external_session_id is not None
+    ):
+        # A resumed thread stays on its own model, not on the current default.
+        model_pick = await asyncio.to_thread(
+            _codex_thread_last_model, codex_home, launch_config.external_session_id
+        )
+    default_model = model_pick or unpinned_model
     # Thread the spec so its executor.auth / legacy profile win over
     # machine-level config, parity with the in-process harness (#2744).
     _launch_spec = agent_spec.spec if isinstance(agent_spec, ResolvedSpec) else agent_spec
-    _codex_terminal_args = launch_config.terminal_launch_args or ()
     _codex_launch = await asyncio.to_thread(
         resolve_native_codex_launch,
         model=default_model,
         spec=_launch_spec,
         terminal_launch_args=_codex_terminal_args,
     )
-    from omnigent.inference_config import binding_for_harness, load_runtime_inference_config
-
-    codex_binding = binding_for_harness(load_runtime_inference_config(), "codex-native")
     from omnigent.inner.codex_executor import _find_codex_cli
 
     _codex_cli_path = _find_codex_cli()
@@ -5828,8 +5841,7 @@ async def _auto_create_codex_terminal(
     # codex's own login pins the account default, so a ``model =`` line copied from the
     # shared config never governs it. Profile shapes resolve their default when built.
     if codex_binding is None and (
-        launch_config.model_override
-        or (_codex_launch.model is None and _codex_launch.profile is None)
+        model_pick or (_codex_launch.model is None and _codex_launch.profile is None)
     ):
         from omnigent.harnesses.codex_native.app_server import codex_launch_models
         from omnigent.models.codex_model_vocabulary import (
@@ -5858,8 +5870,8 @@ async def _auto_create_codex_terminal(
                 exc_info=True,
                 extra={"session_id": session_id},
             )
-        if launch_config.model_override and _launch_models is not None:
-            pick = launch_config.model_override
+        if model_pick and _launch_models is not None:
+            pick = model_pick
             reachable = codex_reachable_model_slug(pick, _launch_models.rows)
             if reachable is None and _launch_models.stale and _catalog_launch is not None:
                 _launch_models = await codex_launch_models(
@@ -5897,12 +5909,12 @@ async def _auto_create_codex_terminal(
                     spec=_launch_spec,
                     terminal_launch_args=_codex_terminal_args,
                 )
-                pick_to_reset = pick
+                pick_to_reset = launch_config.model_override
                 offered = ", ".join(str(row.get("id") or row.get("model") or "") for row in listed)
                 _logger.warning(
                     "codex-native: model pick %r for session %s is not in the launch's "
                     "model list (it offers: %s); launching on the default and resetting "
-                    "the pick after terminal launch",
+                    "a selected pick after terminal launch",
                     pick,
                     session_id,
                     offered,
@@ -6340,6 +6352,7 @@ async def _auto_create_codex_terminal(
                             if native_codex_launch_pins_model_provider(_codex_launch)
                             else None
                         ),
+                        model=_codex_launch.model,
                         retain_client=codex_remote_resume_omits_permission_args(
                             terminal_cli.codex_cli_version
                         ),
@@ -8186,6 +8199,19 @@ async def _codex_session_needs_runner_terminal(
     if payload is None:
         return False
     return True
+
+
+def _codex_thread_last_model(codex_home: Path, thread_id: str) -> str | None:
+    """Return the model of a local Codex thread's last turn, or ``None`` when unknown."""
+    from omnigent.harnesses.codex_native.forwarder import codex_rollout_last_turn_model
+    from omnigent.harnesses.codex_native.main import _find_codex_rollout
+
+    try:
+        rollout = _find_codex_rollout(codex_home, thread_id)
+        return codex_rollout_last_turn_model(rollout) if rollout is not None else None
+    except OSError:  # an unreadable rollout must not prevent a launch
+        _logger.warning("cannot read the last model of Codex thread %s", thread_id, exc_info=True)
+        return None
 
 
 def _codex_native_model_from_spec(agent_spec: AgentSpec | ResolvedSpec | None) -> str | None:

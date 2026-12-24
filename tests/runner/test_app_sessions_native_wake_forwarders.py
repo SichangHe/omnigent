@@ -1120,6 +1120,7 @@ async def test_auto_create_codex_terminal_recovers_without_restarting_healthy_se
         retain_client: bool = False,
         cwd: Path | None = None,
         model_provider: str | None = None,
+        model: str | None = None,
         rollout_path: Path | None = None,
     ) -> None:
         """
@@ -1460,6 +1461,7 @@ async def test_auto_create_codex_terminal_refused_resume_closes_app_server(
         retain_client: bool = False,
         cwd: Path | None = None,
         model_provider: str | None = None,
+        model: str | None = None,
         rollout_path: Path | None = None,
     ) -> None:
         """
@@ -1941,6 +1943,7 @@ async def test_auto_create_codex_terminal_unreadable_thread_starts_fresh(
         retain_client: bool = False,
         cwd: Path | None = None,
         model_provider: str | None = None,
+        model: str | None = None,
         rollout_path: Path | None = None,
     ) -> None:
         """

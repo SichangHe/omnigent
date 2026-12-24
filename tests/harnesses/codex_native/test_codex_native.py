@@ -989,6 +989,44 @@ class _ScriptedResumeClient(_FakeCodexAppServerClient):
 
 
 @pytest.mark.parametrize(
+    ("provider", "refused", "models"),
+    [
+        ("custom", False, ["gpt-6-args"]),
+        (None, False, [None]),
+        ("custom", True, ["gpt-6-args", "gpt-6-args"]),
+        (None, True, [None, "gpt-6-args"]),
+    ],
+)
+def test_preload_codex_thread_sends_the_model_with_a_provider(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    provider: str | None,
+    refused: bool,
+    models: list[str | None],
+) -> None:
+    """Codex drops the thread's model when a resume names only the provider."""
+    rollout = tmp_path / "rollout-thread_test.jsonl"
+    rollout.write_text('{"type":"session_meta","payload":{"model_provider":"old"}}\n')
+    refusal = codex_native_app_server.CodexAppServerResponseError(_PROVIDER_MISMATCH)
+    client = _ScriptedResumeClient([refusal] if refused else [])
+    monkeypatch.setattr(
+        codex_native_app_server, "client_for_transport", lambda *_args, **_kwargs: client
+    )
+
+    asyncio.run(
+        codex_native_app_server.preload_codex_thread_for_resume(
+            "ws://127.0.0.1:9876",
+            "thread_test",
+            model_provider=provider,
+            model="gpt-6-args",
+            rollout_path=rollout,
+        )
+    )
+
+    assert [params.get("model") for _method, params in client.requests] == models
+
+
+@pytest.mark.parametrize(
     "refusal",
     [_PROVIDER_MISMATCH, _PROVIDER_POLICY_CONFLICT],
     ids=["mismatch", "policy_conflict"],

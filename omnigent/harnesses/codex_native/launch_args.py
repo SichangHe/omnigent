@@ -232,6 +232,24 @@ def codex_config_overrides(args: Sequence[str]) -> list[str]:
     return overrides
 
 
+def codex_launch_args_model(args: Sequence[str]) -> str | None:
+    """Return the last non-empty ``--model`` / ``-m`` value in *args*, or ``None``."""
+    model: str | None = None
+    tokens = iter(canonical_codex_launch_args(args))
+    for token in tokens:
+        if token == "--":
+            break
+        if token in {"-m", "--model"}:
+            model = next(tokens, None) or model
+        elif token.startswith("--model="):
+            model = token.partition("=")[2] or model
+        elif token.startswith("-m"):
+            model = token[2:].removeprefix("=") or model
+        elif token in _CODEX_VALUE_FLAGS:
+            next(tokens, None)
+    return model
+
+
 def codex_config_profile(args: Sequence[str]) -> str | None:
     """Read the file-profile selector, rejecting ambiguous or missing selectors."""
     canonical = canonical_codex_launch_args(args)

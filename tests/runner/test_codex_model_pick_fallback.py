@@ -815,6 +815,60 @@ async def test_resumed_fallback_resets_pick_only_if_preload_and_terminal_succeed
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("override", "launch_args", "thread_model", "expected"),
+    [
+        ("gpt-6-pick", ["--model", "gpt-6-args"], "gpt-6-thread", "gpt-6-pick"),
+        (None, ["--model", "gpt-6-args"], "gpt-6-thread", "gpt-6-args"),
+        (None, [], "gpt-6-thread", "gpt-6-thread"),
+        (None, [], "gpt-6-retired", _PROVIDER_DEFAULT),
+        (None, [], None, _PROVIDER_DEFAULT),
+    ],
+    ids=["override", "launch-args", "thread", "retired-thread-model", "default"],
+)
+async def test_resume_keeps_the_model_of_the_session_over_the_default(
+    override: str | None,
+    launch_args: list[str],
+    thread_model: str | None,
+    expected: str,
+    codex_launch_harness: _LaunchHarness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The override, ``--model``, then the thread's last model win over the default."""
+    harness = codex_launch_harness
+    thread_id = "019e96aa-0be2-7343-8d3b-6f914d60936c"
+    harness.snapshot["model_override"] = override
+    harness.snapshot["terminal_launch_args"] = launch_args
+    harness.snapshot["external_session_id"] = thread_id
+    listed = [_PROVIDER_DEFAULT, "gpt-6-pick", "gpt-6-args", "gpt-6-thread"]
+    harness.seed_catalog([{"id": id, "isDefault": id == _PROVIDER_DEFAULT} for id in listed])
+    if thread_model is not None:
+        home = codex_native_bridge.codex_home_for_bridge_dir(
+            codex_native_bridge.bridge_dir_for_bridge_id(_SESSION_ID)
+        )
+        rollout_dir = home / "sessions" / "2026" / "10" / "15"
+        rollout_dir.mkdir(parents=True)
+        (rollout_dir / f"rollout-2026-10-15T16-28-06-{thread_id}.jsonl").write_text(
+            json.dumps({"type": "turn_context", "payload": {"model": thread_model}}) + "\n",
+            encoding="utf-8",
+        )
+    preload = AsyncMock(return_value=None)
+    monkeypatch.setattr(
+        "omnigent.harnesses.codex_native.main._ensure_local_codex_resume_rollout", AsyncMock()
+    )
+    monkeypatch.setattr(codex_app, "preload_codex_thread_for_resume", preload)
+    monkeypatch.setattr(runner_native, "_codex_forward_known_thread", AsyncMock())
+
+    await harness.launch()
+
+    assert harness.builds[0]["model"] == expected
+    assert preload.await_args is not None
+    assert preload.await_args.kwargs["model"] == expected
+    assert harness.resets == []
+    assert harness.notices == []
+
+
 _FORK_PICK = "system.ai.gpt-6-1-sol"
 
 

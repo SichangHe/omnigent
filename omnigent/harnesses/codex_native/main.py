@@ -78,6 +78,7 @@ from omnigent.harnesses.codex_native.forwarder import (
     codex_rollout_last_turn_model,
     supervise_forwarder,
 )
+from omnigent.harnesses.codex_native.launch_args import codex_launch_args_model
 from omnigent.harnesses.codex_native.state import read_launch_state, write_launch_state
 from omnigent.host.daemon_launch import (
     error_text,
@@ -1240,7 +1241,9 @@ async def _prepare_codex_terminal(
         # so `omnigent codex` honors the provider selection like the
         # in-process codex harness. Resolved before any rollout synthesis
         # so session_meta can name the provider the launch routes through.
-        _codex_launch = resolve_native_codex_launch(model=model, terminal_launch_args=codex_args)
+        _codex_launch = resolve_native_codex_launch(
+            model=model or codex_launch_args_model(codex_args), terminal_launch_args=codex_args
+        )
         resume_rollout: Path | None = None
         if thread_id is not None:
             resume_rollout = await _ensure_local_codex_resume_rollout(
@@ -1300,6 +1303,7 @@ async def _prepare_codex_terminal(
                         if native_codex_launch_pins_model_provider(_codex_launch)
                         else None
                     ),
+                    model=_codex_launch.model,
                     retain_client=codex_remote_resume_omits_permission_args(
                         app_server.codex_cli_version
                     ),

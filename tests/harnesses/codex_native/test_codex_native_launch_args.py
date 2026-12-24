@@ -734,3 +734,21 @@ def test_reject_reserved_codex_transport_args_allows(allowed_args: list[str]) ->
     )
     # Omnigent still appends exactly its own single attach.
     assert result[-2:] == ["--remote", "ws://127.0.0.1:9876"]
+
+
+@pytest.mark.parametrize(
+    ("args", "model"),
+    [
+        ((), None),
+        (("--model", "gpt-6"), "gpt-6"),
+        (("--model=gpt-6",), "gpt-6"),
+        (("-m", "gpt-6"), "gpt-6"),
+        (("-mgpt-6",), "gpt-6"),
+        (("--model", "gpt-5", "-m", "gpt-6"), "gpt-6"),
+        (("--cd", "--model", "gpt-5"), None),
+        (("--", "--model", "gpt-6"), None),
+        (("--model",), None),
+    ],
+)
+def test_codex_launch_args_model(args: tuple[str, ...], model: str | None) -> None:
+    assert launch_args.codex_launch_args_model(args) == model

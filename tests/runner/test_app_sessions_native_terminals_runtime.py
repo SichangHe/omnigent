@@ -859,6 +859,7 @@ async def test_auto_create_codex_terminal_uses_persisted_resume_launch_config(
         retain_client: bool = False,
         cwd: Path | None = None,
         model_provider: str | None = None,
+        model: str | None = None,
         rollout_path: Path | None = None,
     ) -> Any:
         """
@@ -1356,6 +1357,7 @@ async def test_auto_create_codex_terminal_fork_clones_rollout_and_resumes(
         retain_client: bool = False,
         cwd: Path | None = None,
         model_provider: str | None = None,
+        model: str | None = None,
         rollout_path: Path | None = None,
     ) -> None:
         """
@@ -1655,6 +1657,7 @@ async def test_auto_create_codex_terminal_fork_builds_rollout_from_items_and_res
         retain_client: bool = False,
         cwd: Path | None = None,
         model_provider: str | None = None,
+        model: str | None = None,
         rollout_path: Path | None = None,
     ) -> None:
         """:param transport: App-server URL. :param loaded_thread_id: Resumed thread."""
@@ -5607,6 +5610,7 @@ async def test_auto_create_codex_terminal_default_pin_requires_a_fresh_catalog(
         retain_client: bool = False,
         cwd: Path | None = None,
         model_provider: str | None = None,
+        model: str | None = None,
         rollout_path: Path | None = None,
     ) -> None:
         """
@@ -5848,6 +5852,7 @@ async def test_auto_create_codex_terminal_accepts_gateway_spelled_override(
         retain_client: bool = False,
         cwd: Path | None = None,
         model_provider: str | None = None,
+        model: str | None = None,
         rollout_path: Path | None = None,
     ) -> None:
         """Accept preloading of the known Codex thread."""
