@@ -6174,6 +6174,90 @@ def _claude_cost_state_record(external_session_id: str, cost_usd: float) -> _Jso
     }
 
 
+def _local_claude_transcript_matches(path: Path, items: list[_JsonObject]) -> bool:
+    """
+    Whether Claude's own transcript at *path* holds the same conversation as *items*.
+
+    Then a resume keeps it. A rebuilt one lacks what Omnigent does not store
+    (thinking, notices of Claude Code), so the resumed request differs from the one before
+    and the provider's prompt cache is lost, although it is still warm.
+
+    Compared since the last compaction on each side: the same tool calls and
+    results, and every message text of *items*. Any doubt means a rebuild.
+
+    :param path: Claude's transcript for the session.
+    :param items: Committed Omnigent items in chronological order.
+    :returns: ``True`` when the local transcript can be resumed as it is.
+    """
+
+    def squeezed(text: str) -> str:
+        return "".join(text.split())
+
+    calls: set[str] = set()
+    results: set[str] = set()
+    texts: list[str] = []
+    compacted = False
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                record = json.loads(line)
+                if not isinstance(record, dict):
+                    return False
+                stored = record.get("toolUseResult")
+                if isinstance(stored, str) and '"base64"' in stored:
+                    # An older rebuild stored images twice; a new one repairs that.
+                    return False
+                if record.get("subtype") == "compact_boundary":
+                    calls, results, texts, compacted = set(), set(), [], True
+                    continue
+                attachment = record.get("attachment")
+                if isinstance(attachment, dict) and attachment.get("type") == "queued_command":
+                    # A message typed while Claude worked.
+                    texts.append(squeezed(json.dumps(attachment.get("prompt"), ensure_ascii=False)))
+                    texts.append(squeezed(str(attachment.get("prompt"))))
+                if record.get("type") not in ("user", "assistant") or record.get("isSidechain"):
+                    continue
+                message = record.get("message")
+                content = message.get("content") if isinstance(message, dict) else None
+                if isinstance(content, str):
+                    texts.append(squeezed(content))
+                for block in content if isinstance(content, list) else []:
+                    if not isinstance(block, dict):
+                        continue
+                    if block.get("type") == "tool_use":
+                        calls.add(str(block.get("id")))
+                    elif block.get("type") == "tool_result":
+                        results.add(str(block.get("tool_use_id")))
+                    elif isinstance(block.get("text"), str):
+                        texts.append(squeezed(block["text"]))
+    except (OSError, ValueError):
+        return False
+    start = max((i + 1 for i, item in enumerate(items) if item.get("type") == "compaction"), default=0)
+    if bool(start) != compacted:
+        return False
+    # Calls Claude kept from before its compaction stand after the boundary only on its side.
+    before = {str(item.get("call_id")) for item in items[:start]}
+    want_calls: set[str] = set()
+    want_results: set[str] = set()
+    everything = "\n".join(texts)
+    for item in items[start:]:
+        kind = item.get("type")
+        if kind == "function_call":
+            want_calls.add(str(item.get("call_id")))
+        elif kind == "function_call_output":
+            want_results.add(str(item.get("call_id")))
+        elif kind == "message":
+            content = item.get("content")
+            for block in content if isinstance(content, list) else []:
+                text = block.get("text") if isinstance(block, dict) else None
+                # Without text it is an attached file, which only a rebuild fetches again.
+                if not isinstance(text, str) or squeezed(text) not in everything:
+                    return False
+    return calls - before == want_calls - before and results - before == want_results - before
+
+
 async def _ensure_local_claude_resume_transcript(
     client: httpx.AsyncClient,
     *,
@@ -6192,9 +6276,9 @@ async def _ensure_local_claude_resume_transcript(
     session id on the server, but not Claude Code's local
     ``~/.claude/projects/<cwd>/<sid>.jsonl`` file. Claude's
     ``--resume <sid>`` consults that local project transcript. The
-    wrapper always rewrites it from committed Omnigent items before launch so
-    Omnigent remains the source of truth when a previous local Claude JSONL
-    has diverged.
+    wrapper rewrites it from committed Omnigent items before launch, unless
+    the local one holds the same conversation, so Omnigent remains the source
+    of truth when a previous local Claude JSONL has diverged.
 
     :param client: HTTP client pointed at the Omnigent server.
     :param session_id: Omnigent conversation id, e.g.
@@ -6259,6 +6343,12 @@ async def _ensure_local_claude_resume_transcript(
             )
             return target
         raise
+    if not resume_copy and _local_claude_transcript_matches(target, items):
+        _logger.info(
+            "Resuming %r from Claude's own transcript, which matches the server's history",
+            session_id,
+        )
+        return target
     from omnigent.inner.native_attachments import resolve_session_item_file_references
 
     # Items are persisted with unresolved file_id attachment blocks;

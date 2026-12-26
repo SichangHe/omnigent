@@ -3547,6 +3547,96 @@ async def test_ensure_local_claude_resume_transcript_uses_workspace_dir(
     assert written.read_text(encoding="utf-8").strip() != ""
 
 
+def _native_line(kind: str, content: object, **extra: object) -> dict[str, object]:
+    """One record as Claude Code writes it."""
+    return {"type": kind, "uuid": "u", "message": {"role": kind, "content": content}, **extra}
+
+
+_NATIVE_TURN: list[dict[str, object]] = [
+    _native_line("user", "list the files"),
+    _native_line("assistant", [{"type": "thinking", "thinking": "hm", "signature": "s"}]),
+    _native_line("assistant", [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}]),
+    _native_line("user", [{"type": "tool_result", "tool_use_id": "t1", "content": "a b"}]),
+    {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "and\nthen?"}},
+    _native_line("assistant", [{"type": "text", "text": "Two files."}]),
+]
+
+
+def _message_item(role: str, text: str) -> dict[str, object]:
+    kind = "input_text" if role == "user" else "output_text"
+    return {"type": "message", "role": role, "content": [{"type": kind, "text": text}]}
+
+
+_NATIVE_TURN_ITEMS: list[dict[str, object]] = [
+    _message_item("user", "list the files"),
+    {"type": "function_call", "name": "Bash", "call_id": "t1", "arguments": "{}"},
+    {"type": "function_call_output", "call_id": "t1", "output": "a b"},
+    _message_item("user", "and then?"),
+    _message_item("assistant", "Two files."),
+]
+_BOUNDARY: dict[str, object] = {"type": "system", "subtype": "compact_boundary"}
+_COMPACTION: dict[str, object] = {"type": "compaction", "compacted_messages": []}
+
+
+@pytest.mark.parametrize(
+    ("lines", "items", "kept"),
+    [
+        pytest.param(_NATIVE_TURN, _NATIVE_TURN_ITEMS, True, id="same"),
+        pytest.param(_NATIVE_TURN[:-1], _NATIVE_TURN_ITEMS, False, id="server-has-newer-text"),
+        pytest.param(_NATIVE_TURN[:3], _NATIVE_TURN_ITEMS[:3], False, id="local-lacks-a-result"),
+        pytest.param(_NATIVE_TURN, _NATIVE_TURN_ITEMS[:1], False, id="local-has-unknown-calls"),
+        pytest.param(_NATIVE_TURN, [*_NATIVE_TURN_ITEMS, _COMPACTION], False, id="compacted-there"),
+        pytest.param([*_NATIVE_TURN, _BOUNDARY], _NATIVE_TURN_ITEMS, False, id="compacted-here"),
+        pytest.param(
+            [_NATIVE_TURN[0], _BOUNDARY, *_NATIVE_TURN],
+            [_message_item("user", "old"), _COMPACTION, *_NATIVE_TURN_ITEMS],
+            True,
+            id="same-since-compaction",
+        ),
+        pytest.param(
+            [*_NATIVE_TURN, _native_line("assistant", "aside", isSidechain=True)],
+            [*_NATIVE_TURN_ITEMS, _message_item("assistant", "aside")],
+            False,
+            id="a-sidechain-does-not-count",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_claudes_own_transcript_is_kept_only_when_it_matches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    lines: list[dict[str, object]],
+    items: list[dict[str, object]],
+    kept: bool,
+) -> None:
+    """A matching transcript resumes as it is, thinking included: the provider's cache holds."""
+    monkeypatch.setattr(claude_native, "_CLAUDE_PROJECTS_DIR", tmp_path)
+    workspace = Path("/work/some-repo")
+    target = tmp_path / claude_native._sanitize_claude_project_name(str(workspace)) / "sid1.jsonl"
+    target.parent.mkdir()
+    before = "".join(json.dumps(line) + "\n" for line in lines)
+    target.write_text(before, encoding="utf-8")
+    transport = httpx.MockTransport(
+        lambda _request: httpx.Response(200, json={"data": items, "has_more": False})
+    )
+    async with httpx.AsyncClient(transport=transport, base_url="https://example.com") as client:
+        written = await claude_native._ensure_local_claude_resume_transcript(
+            client, session_id="conv_abc", external_session_id="sid1", workspace=workspace
+        )
+    assert written == target
+    assert (target.read_text(encoding="utf-8") == before) is kept
+
+
+def test_a_torn_transcript_is_not_kept(tmp_path: Path) -> None:
+    """A line cut off by a crash means a rebuild."""
+    path = tmp_path / "sid1.jsonl"
+    text = "".join(json.dumps(line) + "\n" for line in _NATIVE_TURN)
+    path.write_text(text + '{"type": "us', encoding="utf-8")
+    assert not claude_native._local_claude_transcript_matches(path, _NATIVE_TURN_ITEMS)
+    path.write_text(text, encoding="utf-8")
+    assert claude_native._local_claude_transcript_matches(path, _NATIVE_TURN_ITEMS)
+
+
 @pytest.mark.asyncio
 async def test_ensure_local_claude_resume_transcript_returns_none_when_no_records(
     tmp_path: Path,
